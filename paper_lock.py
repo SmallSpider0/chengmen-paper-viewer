@@ -1842,7 +1842,7 @@ _REDIRECT_TARGET_RE = re.compile(
     r"(?:(?<!\w)[0-9*]|&)?>(?:>|\||&(?!\d+(?:\s|$)|-))?\s*(?:'([^']+)'|\"([^\"]+)\"|([^\s'\";|&]+))"
 )
 _SAFE_READER_START_RE = re.compile(
-    r"^\s*(?:pdflatex|xelatex|lualatex|latexmk|bibtex|biber|select-string|grep|rg|findstr|cat|type|get-content|head|tail|wc)\b",
+    r"^\s*(?:pdflatex|xelatex|lualatex|latexmk|tectonic|bibtex|biber|select-string|grep|rg|findstr|cat|type|get-content|head|tail|wc)\b",
     re.I,
 )
 

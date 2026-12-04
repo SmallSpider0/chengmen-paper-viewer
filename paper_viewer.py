@@ -2641,9 +2641,10 @@ def compile_tex_for(
     tex_text = tex_p.read_text(encoding="utf-8-sig", errors="replace")
 
     chosen = (engine or "auto").strip().lower()
-    if chosen not in ("auto", "pdflatex", "xelatex", "lualatex"):
+    if chosen not in ("auto", "pdflatex", "xelatex", "lualatex", "tectonic"):
         raise ValueError(f"Unsupported LaTeX engine: {engine!r}")
-    if chosen == "auto":
+    is_auto = chosen == "auto"
+    if is_auto:
         header_head = "\n".join(
             ln for ln in tex_text.splitlines()[:120] if not ln.lstrip().startswith("%")
         )
@@ -2653,6 +2654,17 @@ def compile_tex_for(
             chosen = "pdflatex"
 
     bin_path = shutil.which(chosen)
+    if not bin_path and (is_auto or chosen == "tectonic"):
+        for cand in (
+            shutil.which("tectonic"),
+            "/opt/homebrew/bin/tectonic",
+            "/usr/local/bin/tectonic",
+            str(work_dir / ".latex-out" / "tectonic"),
+        ):
+            if cand and Path(cand).is_file():
+                chosen = "tectonic"
+                bin_path = cand
+                break
     if not bin_path:
         return {
             "ok": False,
@@ -2689,16 +2701,29 @@ def compile_tex_for(
         env["TEXINPUTS"] = prefix + env.get("TEXINPUTS", "")
         env["BSTINPUTS"] = prefix + env.get("BSTINPUTS", "")
 
-    cmd = [bin_path, "-no-shell-escape", "-interaction=nonstopmode", "-synctex=1", tex_p.stem]
+    out_dir = path.parent.resolve() if chosen == "tectonic" else work_dir
+    if chosen == "tectonic":
+        out_dir.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            bin_path,
+            "--synctex",
+            "--keep-logs",
+            "--keep-intermediates",
+            "--outdir",
+            str(out_dir),
+            tex_p.name,
+        ]
+    else:
+        cmd = [bin_path, "-no-shell-escape", "-interaction=nonstopmode", "-synctex=1", tex_p.stem]
     t0 = time.monotonic()
     passes = 0
     bibtex_ran = False
     proc_rc = 0
     out_tail = ""
-    log_file = work_dir / f"{tex_p.stem}.log"
-    aux_file = work_dir / f"{tex_p.stem}.aux"
-    bbl_file = work_dir / f"{tex_p.stem}.bbl"
-    blg_file = work_dir / f"{tex_p.stem}.blg"
+    log_file = out_dir / f"{tex_p.stem}.log"
+    aux_file = out_dir / f"{tex_p.stem}.aux"
+    bbl_file = out_dir / f"{tex_p.stem}.bbl"
+    blg_file = out_dir / f"{tex_p.stem}.blg"
 
     def _run_latex_pass() -> tuple[int, str, str]:
         p = subprocess.run(
@@ -2710,10 +2735,11 @@ def compile_tex_for(
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=50,
+            timeout=60 if chosen == "tectonic" else 50,
         )
-        tail = "\n".join((p.stdout or "").splitlines()[-40:])
-        ltxt = log_file.read_text(encoding="utf-8", errors="replace") if log_file.is_file() else (p.stdout or "")
+        combined = (p.stdout or "") + ("\n" + p.stderr if p.stderr else "")
+        tail = "\n".join(combined.splitlines()[-40:])
+        ltxt = log_file.read_text(encoding="utf-8", errors="replace") if log_file.is_file() else combined
         return p.returncode, tail, ltxt
 
     try:
@@ -2721,7 +2747,8 @@ def compile_tex_for(
         proc_rc, out_tail, log_txt = _run_latex_pass()
 
         # Run bibtex automatically if bibliography data is present and stale/missing or requested
-        if proc_rc == 0:
+        # (tectonic handles bibtex and multi-pass convergence internally)
+        if proc_rc == 0 and chosen != "tectonic":
             need_bib = False
             if run_bibtex is True or str(run_bibtex).lower() == "true":
                 need_bib = True
@@ -2779,11 +2806,11 @@ def compile_tex_for(
     blg_txt = blg_file.read_text(encoding="utf-8", errors="replace") if blg_file.is_file() else ""
     errors, warnings, diagnostics = _parse_latex_diagnostics_rich(log_txt, blg_text=blg_txt, root_tex_name=tex_p.name)
 
-    built_pdf = work_dir / f"{tex_p.stem}.pdf"
+    built_pdf = out_dir / f"{tex_p.stem}.pdf"
     target_pdf = path if path.exists() else built_pdf
     ok = (proc_rc == 0 or (not errors and target_pdf.is_file() and "Output written on" in log_txt)) and proc_rc == 0
     pdf_mt = target_pdf.stat().st_mtime if target_pdf.is_file() else 0.0
-    synctex_ok = (work_dir / f"{tex_p.stem}.synctex.gz").is_file() or (work_dir / f"{tex_p.stem}.synctex").is_file()
+    synctex_ok = (out_dir / f"{tex_p.stem}.synctex.gz").is_file() or (out_dir / f"{tex_p.stem}.synctex").is_file()
     log_tail_lines = log_txt.splitlines()[-120:]
     if blg_txt:
         blg_warn_lines = [l for l in blg_txt.splitlines() if "Warning--" in l or "error" in l.lower()]
